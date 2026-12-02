@@ -181,6 +181,18 @@
         .textLink:hover { text-decoration: underline; }
         button.textLink { background: none; border: none; cursor: pointer; font: inherit; font-size: 14px; }
         /* Attachments (sql/029) */
+        .attachMenuWrap { position: relative; display: inline-block; }
+        .attachMenuWrap .mbxMenu { left: 0; right: auto; min-width: 210px; }
+        .attachMenuWrap.up .mbxMenu { top: auto; bottom: 46px; }
+        .cmsfRow { padding: 7px 8px; border-bottom: 1px solid #eef1f5; cursor: pointer; }
+        .cmsfRow:hover { background: var(--mbx-hover); }
+        .cmsfRow .cmsfName { font-size: 14px; color: var(--mbx-text); }
+        .cmsfRow .cmsfSub { font-size: 12px; color: var(--mbx-muted); }
+        .tmEmailNote { margin: 8px 0 4px; padding: 6px 10px; border-left: 3px solid #3d719c; background: #f5f8fb; font-size: 14px; color: var(--mbx-text); border-radius: 0 6px 6px 0; }
+        .tmEmailNoteHead { font-size: 12px; color: var(--mbx-muted); margin-bottom: 2px; }
+        .cmsfFolder { font-size: 14px; color: var(--mbx-text); padding-top: 6px; padding-bottom: 6px; }
+        .cmsfCaret { display: inline-block; width: 12px; color: var(--mbx-muted); }
+        .cmsfPill { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; background: #e8eef6; color: #335; margin-left: 6px; vertical-align: 1px; }
         .attachPick { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: #2c6bd6; font-size: 13px; margin-right: 8px; }
         .attachChips { display: inline; font-size: 12px; color: #444; }
         .attachChip { display: inline-block; background: #eef2f7; border-radius: 3px; padding: 1px 6px; margin: 2px 4px 2px 0; }
@@ -1159,6 +1171,7 @@
                 "<div id='forwardList' style='flex:1;min-height:120px;max-height:260px;overflow-y:auto;border:1px solid #e0e8f2;border-radius:3px;padding:6px'><p class='hint'>Loading...</p></div>" +
                 "<div class='hint' id='forwardSummary' style='margin:6px 0'></div>" +
                 "<textarea id='forwardNote' rows='4' placeholder='Add a note (optional)' style='width:100%;padding:6px;margin:4px 0;box-sizing:border-box'></textarea>" +
+                emailNoteHtml("forwardEmailNote") +
                 "<div class='err' id='forwardErr'></div>" +
                 "<div style='display:flex;justify-content:flex-end;gap:8px;border-top:1px solid #e0e8f2;padding-top:10px;margin-top:6px'>" +
                 "<button class='secondary' style='width:auto' onclick='closeForward()'>Cancel</button>" +
@@ -1225,7 +1238,7 @@
             api("/inbox/" + messageId + "/forward", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ToUIDs: to, Note: document.getElementById("forwardNote").value })
+                body: JSON.stringify({ ToUIDs: to, Note: document.getElementById("forwardNote").value, EmailNote: emailNoteValue("forwardEmailNote") })
             })
                 .then(function (r) { if (r.status === 401) { logout(); throw new Error("unauthorized"); } return r.json(); })
                 .then(function (res) {
@@ -1243,6 +1256,36 @@
                     alert("Forwarded to " + to.length + " " + (to.length === 1 ? "person" : "people") + ". You'll find it in Sent.");
                 })
                 .catch(function () { btn.disabled = false; btn.innerText = "Forward"; err.innerText = "The message couldn't be forwarded."; });
+        }
+
+        // "Also shared with": everyone the task(s) on this message are shared with (sql/055,
+        // TaskController.SharedWith), read only. Fails quietly (e.g. before 055 is run).
+        function loadSharedWith(items) {
+            var ids = [];
+            (items || []).forEach(function (it) { if (it.TaskID && ids.indexOf(it.TaskID) < 0) ids.push(it.TaskID); });
+            var box = document.getElementById("sharedWithBox");
+            if (!box || !ids.length) return;
+            var forMessage = currentMessageId;
+            Promise.all(ids.map(function (id) {
+                return api("/task/" + id + "/shared-with")
+                    .then(function (r) { return r.ok ? r.json() : []; })
+                    .then(function (rows) { return typeof rows === "string" ? JSON.parse(rows) : rows; })
+                    .catch(function () { return []; });
+            })).then(function (lists) {
+                if (forMessage !== currentMessageId || !document.getElementById("sharedWithBox")) return;
+                var seen = {}, people = [];
+                lists.forEach(function (rows) {
+                    (rows || []).forEach(function (r) {
+                        if (r.IsMe || seen[r.UID]) return;
+                        seen[r.UID] = true;
+                        people.push("<b>" + escapeHtml(r.Name || "") + "</b>" + (r.Company ? " (" + escapeHtml(r.Company) + ")" : "") +
+                            " &middot; " + (r.Access === "manage" ? "Manage" : "Read only"));
+                    });
+                });
+                box.innerHTML = people.length
+                    ? "Also shared with: " + people.join(", ")
+                    : "Not shared with anyone else.";
+            });
         }
 
         function closeTaskShare(refresh) {
@@ -1343,8 +1386,15 @@
         var pickedFiles = { reply: [], compose: [] };
 
         function addPickedFiles(input, which) {
+            var files = Array.prototype.slice.call(input.files);
+            input.value = "";
+            addFilesTo(files, which);
+        }
+
+        // Shared by "From my computer" and "From CMS files" (cmsFileAttach).
+        function addFilesTo(files, which) {
             var errs = [];
-            Array.prototype.forEach.call(input.files, function (f) {
+            files.forEach(function (f) {
                 var ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
                 if (ATTACH_TYPES.indexOf(ext) === -1) errs.push(f.name + ": that file type isn't allowed");
                 else if (f.size > ATTACH_MAX_BYTES) errs.push(f.name + ": larger than 25 MB");
@@ -1352,7 +1402,6 @@
                 else if (pickedFiles[which].length >= ATTACH_MAX_COUNT) errs.push(f.name + ": at most " + ATTACH_MAX_COUNT + " files");
                 else pickedFiles[which].push(f);
             });
-            input.value = "";
             renderPickedFiles(which);
             var err = document.getElementById(which === "reply" ? "replyError" : "composeError");
             if (which === "reply") setReplyStatus(errs.join("; "), errs.length > 0);
@@ -1390,6 +1439,260 @@
 
         // Uploads files to a message the caller just sent, one at a time. Resolves with a list
         // of "name: reason" for the ones that failed.
+        // ---- Attach files: from my computer or from CMS files (John, 2026-12-01) -----------
+        // One control for New Message and Reply. "From CMS files" lists the caller's CMS files
+        // (CmsFilesController, NEO_GetFiles8). A regular file can bring its notes (a separate
+        // PDF, zipped with the file); a dynamic record becomes a PDF, with or without its notes,
+        // zipped with its attachments when asked. CMSNEO builds the file; it is then attached
+        // like any picked file (same 25 MB / type limits, uploaded after Send).
+        // "Include a message in the email" (John, 2026-12-01): an optional note shown in the
+        // notification email itself (Mail.EmailNoteHtml). The email isn't secure, so it says so.
+        function emailNoteHtml(id) {
+            return "<div class='emailNoteWrap' style='margin:6px 0'><label style='display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px'>" +
+                "<input type='checkbox' id='" + id + "_on' style='width:auto;margin:0' onchange='var b=document.getElementById(\"" + id + "_box\"); b.hidden=!this.checked; if (this.checked) document.getElementById(\"" + id + "\").focus();' /> Include a message in the email</label>" +
+                "<div id='" + id + "_box' hidden style='margin-top:4px'>" +
+                "<textarea id='" + id + "' maxlength='1000' rows='2' placeholder='Shown in the email itself' style='width:100%;padding:6px;box-sizing:border-box;font:inherit;font-size:14px'></textarea>" +
+                "<div class='hint' style='color:#8a5300'>This message appears in the notification email, which is not secure. Don't include confidential information.</div></div></div>";
+        }
+        function emailNoteValue(id) {
+            var on = document.getElementById(id + "_on"), ta = document.getElementById(id);
+            return on && on.checked && ta ? ta.value.trim() : "";
+        }
+        function clearEmailNote(id) {
+            var on = document.getElementById(id + "_on"), ta = document.getElementById(id), box = document.getElementById(id + "_box");
+            if (on) on.checked = false;
+            if (ta) ta.value = "";
+            if (box) box.hidden = true;
+        }
+
+        function attachControlHtml(which) {
+            return "<div class='attachMenuWrap" + (which === "reply" ? " up" : "") + "' id='attachWrap_" + which + "'>" +
+                "<button type='button' class='attachBtn' aria-label='Attach files' aria-haspopup='true' aria-expanded='false' title='Attach files (up to 10, 25 MB each)' onclick='toggleAttachMenu(\"" + which + "\")'>" + MBX_ICONS.attach + "Attach files</button>" +
+                "<div class='mbxMenu' id='attachMenu_" + which + "' role='menu' hidden>" +
+                "<button type='button' role='menuitem' onclick='toggleAttachMenu(\"" + which + "\", false); document.getElementById(\"" + which + "FileInput\").click()'>From my computer</button>" +
+                "<button type='button' role='menuitem' onclick='toggleAttachMenu(\"" + which + "\", false); openCmsFilePicker(\"" + which + "\")'>From CMS files</button>" +
+                "</div>" +
+                "<input type='file' id='" + which + "FileInput' multiple hidden onchange='addPickedFiles(this, \"" + which + "\")' /></div>";
+        }
+
+        function toggleAttachMenu(which, open) {
+            var menu = document.getElementById("attachMenu_" + which);
+            if (!menu) return;
+            if (typeof open !== "boolean") open = menu.hidden;
+            menu.hidden = !open;
+            var btn = menu.parentNode.querySelector(".attachBtn");
+            if (btn) btn.setAttribute("aria-expanded", String(open));
+        }
+        document.addEventListener("click", function (e) {
+            ["compose", "reply"].forEach(function (w) {
+                var menu = document.getElementById("attachMenu_" + w);
+                if (menu && !menu.hidden && !e.target.closest("#attachWrap_" + w)) toggleAttachMenu(w, false);
+            });
+        });
+
+        var cmsFiles = null;          // the caller's CMS files, loaded once per page load
+        var cmsFilesFor = null;       // "compose" | "reply"
+        function openCmsFilePicker(which) {
+            closeCmsFilePicker();
+            cmsFilesFor = which;
+            var ov = document.createElement("div");
+            ov.id = "cmsFileOverlay";
+            ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.35);z-index:10000;display:flex;align-items:center;justify-content:center";
+            ov.innerHTML = "<div style='background:#fff;border-radius:6px;width:720px;max-width:94%;height:78vh;display:flex;flex-direction:column;padding:18px 22px;box-shadow:0 4px 16px rgba(0,0,0,0.3);font-size:14px'>" +
+                "<b style='margin-bottom:6px'>Attach from CMS files</b>" +
+                "<div id='cmsfBody' style='flex:1;display:flex;flex-direction:column;min-height:0'></div>" +
+                "<div class='err' id='cmsfErr'></div>" +
+                "<div id='cmsfFooter' style='display:flex;justify-content:flex-end;gap:8px;border-top:1px solid #e0e8f2;padding-top:10px;margin-top:10px'></div></div>";
+            document.body.appendChild(ov);
+            renderCmsFileList();
+            if (cmsFiles) return;
+            api("/cms-files")
+                .then(function (r) { if (r.status === 401) { logout(); throw new Error("unauthorized"); } if (!r.ok) throw new Error("failed"); return r.json(); })
+                .then(function (rows) { cmsFiles = typeof rows === "string" ? JSON.parse(rows) : rows; renderCmsFileList(); })
+                .catch(function () { var b = document.getElementById("cmsfBody"); if (b) b.innerHTML = "<p class='err'>Couldn't load your CMS files.</p>"; });
+        }
+
+        function closeCmsFilePicker() {
+            var ov = document.getElementById("cmsFileOverlay");
+            if (ov) ov.parentNode.removeChild(ov);
+        }
+
+        function renderCmsFileList() {
+            var body = document.getElementById("cmsfBody");
+            if (!body) return;
+            document.getElementById("cmsfFooter").innerHTML = "<button class='secondary' style='width:auto' onclick='closeCmsFilePicker()'>Cancel</button>";
+            document.getElementById("cmsfErr").innerText = "";
+            if (!cmsFiles) { body.innerHTML = "<p class='hint'>Loading your CMS files... this can take a few seconds.</p>"; return; }
+            body.innerHTML = "<input id='cmsfFilter' placeholder='Search by file name, folder or company (searches every folder)...' style='width:100%;padding:6px;margin:4px 0 8px;box-sizing:border-box' />" +
+                "<div id='cmsfList' style='flex:1;overflow-y:auto;border:1px solid #e0e8f2;border-radius:3px'></div>" +
+                "<div class='hint' id='cmsfCount' style='margin-top:4px'></div>";
+            var filter = document.getElementById("cmsfFilter");
+            filter.value = cmsfFilterText;
+            filter.oninput = drawCmsFileRows;
+            filter.focus();
+            drawCmsFileRows();
+        }
+
+        // 2026-12-01 (John): the files in CMS's folder structure. Each row is one file in one folder
+        // (FdrIDs "1,2,3" + Map "Root/Sub/Folder", from zUserFolders). Folders start closed; while
+        // searching, only folders holding a match show, opened. The search and the open folders are
+        // kept when coming Back from a file's options.
+        var cmsfFilterText = "";
+        var cmsfOpen = {};            // folder key -> true when opened by the user
+
+        // [{key, name}] from the root to the file's folder.
+        function cmsFolderPath(f) {
+            var ids = (f.FdrIDs || "").split(",").filter(Boolean);
+            var names = (f.Map || "").split("/");
+            if (!ids.length) return [{ key: "none", name: "(No folder)" }];
+            // a folder name with "/" in it breaks the Map split: keep the ids, name what we can
+            if (names.length !== ids.length) names = ids.map(function (id, i) { return i === ids.length - 1 ? (f.Folder || "Folder") : "…"; });
+            return ids.map(function (id, i) { return { key: ids.slice(0, i + 1).join(","), name: names[i] || "Folder" }; });
+        }
+
+        function drawCmsFileRows() {
+            var list = document.getElementById("cmsfList");
+            if (!list) return;
+            cmsfFilterText = document.getElementById("cmsfFilter").value || "";
+            var terms = cmsfFilterText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            var searching = terms.length > 0;
+            var rows = cmsFiles.filter(function (f) {
+                var hay = [f.FileName, f.Map, f.Company].join(" ").toLowerCase();
+                return terms.every(function (t) { return hay.indexOf(t) > -1; });
+            });
+
+            // Build the tree: node = { key, name, folders: {}, order: [], files: [] }
+            var root = { folders: {}, order: [], files: [] };
+            rows.forEach(function (f) {
+                var node = root;
+                cmsFolderPath(f).forEach(function (p) {
+                    if (!node.folders[p.key]) { node.folders[p.key] = { key: p.key, name: p.name, folders: {}, order: [], files: [] }; node.order.push(p.key); }
+                    node = node.folders[p.key];
+                });
+                node.files.push(f);
+            });
+            var count = function (n) { return n.files.length + n.order.reduce(function (s, k) { return s + count(n.folders[k]); }, 0); };
+            var byName = function (n) { return function (a, b) { return n.folders[a].name.localeCompare(n.folders[b].name); }; };
+
+            list.innerHTML = rows.length ? "" : "<p class='hint' style='padding:8px'>No files match.</p>";
+            var MAX_FILES = 500, shown = 0;
+            var draw = function (node, depth, into) {
+                node.order.sort(byName(node)).forEach(function (k) {
+                    var fd = node.folders[k];
+                    var open = searching || !!cmsfOpen[k];
+                    var row = document.createElement("div");
+                    row.className = "cmsfRow cmsfFolder";
+                    row.style.paddingLeft = (8 + depth * 18) + "px";
+                    row.innerHTML = "<span class='cmsfCaret'>" + (open ? "&#9662;" : "&#9656;") + "</span> &#128193; <b>" + escapeHtml(fd.name) + "</b> <span class='hint'>(" + count(fd) + ")</span>";
+                    row.onclick = function () { cmsfOpen[k] = !cmsfOpen[k]; drawCmsFileRows(); };
+                    if (searching) row.onclick = null;
+                    into.appendChild(row);
+                    if (open) draw(fd, depth + 1, into);
+                });
+                node.files.slice().sort(function (a, b) { return (a.FileName || "").localeCompare(b.FileName || ""); }).forEach(function (f) {
+                    if (shown >= MAX_FILES) return;
+                    shown++;
+                    var row = document.createElement("div");
+                    row.className = "cmsfRow";
+                    row.style.paddingLeft = (8 + depth * 18 + 16) + "px";
+                    row.innerHTML = "<div class='cmsfName'>" + (f.Dynamic ? "&#128203; " : "&#128196; ") + escapeHtml(f.FileName || "(no name)") +
+                        (f.Dynamic ? "<span class='cmsfPill'>Dynamic record</span>" : "") + "</div>" +
+                        "<div class='cmsfSub'>" + escapeHtml(f.Company || "") +
+                        (f.HasNotes ? " · has notes" : "") + (f.Attachments ? " · " + f.Attachments + " attachment" + (f.Attachments === 1 ? "" : "s") : "") + "</div>";
+                    row.onclick = function () { showCmsFileOptions(f); };
+                    into.appendChild(row);
+                });
+            };
+            draw(root, 0, list);
+            var files = {};
+            rows.forEach(function (f) { files[f.FID] = 1; });
+            var n = Object.keys(files).length;
+            document.getElementById("cmsfCount").innerText = (searching ? n + " matching file" : n + " file") + (n === 1 ? "" : "s") +
+                (shown >= MAX_FILES ? ". Showing the first " + MAX_FILES + "; type to narrow the list." : "") +
+                (searching ? "" : " · click a folder to open it");
+        }
+
+        // Step 2: what to include with the chosen file.
+        function showCmsFileOptions(f) {
+            var body = document.getElementById("cmsfBody");
+            var html = "<div style='margin:6px 0 12px'><div class='cmsfName' style='font-weight:700'>" + escapeHtml(f.FileName) +
+                (f.Dynamic ? "<span class='cmsfPill'>Dynamic record</span>" : "") + "</div>" +
+                "<div class='hint'>" + escapeHtml([cmsFolderPath(f).map(function (p) { return p.name; }).join(" / "), f.Company].filter(Boolean).join(" · ")) + "</div></div>";
+            if (f.Dynamic) {
+                html += "<p style='margin:0 0 8px'>This dynamic record is attached as a PDF.</p>" +
+                    "<label style='display:block;margin:6px 0'><input type='checkbox' id='cmsfNotes' /> Include notes in the PDF" + (f.HasNotes ? "" : " <span class='hint'>(none visible to you)</span>") + "</label>" +
+                    "<label style='display:block;margin:6px 0'><input type='checkbox' id='cmsfAtts'" + (f.Attachments ? "" : " disabled") + " /> Include attachments" +
+                    (f.Attachments ? " (" + f.Attachments + ")" : " <span class='hint'>(this record has none)</span>") + "</label>";
+            } else {
+                html += "<label style='display:block;margin:6px 0'><input type='checkbox' id='cmsfNotes' /> Include notes" + (f.HasNotes ? "" : " <span class='hint'>(none visible to you)</span>") + "</label>" +
+                    "<p class='hint' style='margin:2px 0 0 22px'>The notes are saved as a separate PDF and zipped with the file.</p>";
+            }
+            html += "<p class='hint' id='cmsfWhat' style='margin-top:12px'></p>";
+            body.innerHTML = html;
+            var what = function () {
+                var n = document.getElementById("cmsfNotes").checked;
+                var a = f.Dynamic && document.getElementById("cmsfAtts").checked;
+                document.getElementById("cmsfWhat").innerText = "Attaches: " + (f.Dynamic
+                    ? (a ? "a zip with the record PDF" + (n ? " (with notes)" : "") + " and its attachments" : "the record as a PDF" + (n ? " with its notes" : ""))
+                    : (n ? "a zip with the file and a notes PDF" : "the file as it is"));
+            };
+            document.getElementById("cmsfNotes").onchange = what;
+            if (f.Dynamic) document.getElementById("cmsfAtts").onchange = what;
+            what();
+            document.getElementById("cmsfFooter").innerHTML =
+                "<button class='secondary' style='width:auto' onclick='renderCmsFileList()'>Back</button>" +
+                "<button class='secondary' style='width:auto' onclick='closeCmsFilePicker()'>Cancel</button>" +
+                "<button class='primary' style='width:auto' id='cmsfAttachBtn'>Attach</button>";
+            document.getElementById("cmsfAttachBtn").onclick = function () { cmsFileAttach(f); };
+        }
+
+        function cmsFileAttach(f) {
+            var btn = document.getElementById("cmsfAttachBtn");
+            var err = document.getElementById("cmsfErr");
+            var notes = document.getElementById("cmsfNotes").checked;
+            var atts = f.Dynamic && document.getElementById("cmsfAtts").checked;
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.innerText = "Preparing...";
+            err.innerText = "";
+            var name = null;
+            api("/cms-files/" + f.FID + "/attachment?notes=" + notes + "&attachments=" + atts)
+                .then(function (r) {
+                    if (r.status === 401) { logout(); throw new Error("unauthorized"); }
+                    if (!r.ok) throw new Error("failed");
+                    name = attachmentNameFrom(r.headers.get("Content-Disposition"));
+                    return r.blob();
+                })
+                .then(function (blob) {
+                    if (!name) name = (f.FileName || "CMS file") + (f.Dynamic ? (atts ? ".zip" : ".pdf") : "");
+                    var file = new File([blob], name, { type: blob.type || "application/octet-stream" });
+                    var which = cmsFilesFor;
+                    var full = pickedFiles[which].length >= ATTACH_MAX_COUNT;
+                    var before = pickedFiles[which].length;
+                    addFilesTo([file], which);
+                    if (pickedFiles[which].length > before) { closeCmsFilePicker(); return; }
+                    btn.disabled = false;
+                    btn.innerText = "Attach";
+                    err.innerText = "That file can't be attached: " + (full ? "a message can have at most " + ATTACH_MAX_COUNT + " files." :
+                        file.size > ATTACH_MAX_BYTES ? "it is larger than 25 MB." : "that file type isn't allowed.");
+                })
+                .catch(function () {
+                    btn.disabled = false;
+                    btn.innerText = "Attach";
+                    err.innerText = "That file couldn't be prepared. Try again, or open it in CMS.";
+                });
+        }
+
+        // filename*=UTF-8''... wins over filename="..."
+        function attachmentNameFrom(cd) {
+            if (!cd) return null;
+            var star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(cd);
+            if (star) { try { return decodeURIComponent(star[1].trim()); } catch (e) { } }
+            var plain = /filename\s*=\s*"?([^";]+)"?/i.exec(cd);
+            return plain ? plain[1].trim() : null;
+        }
+
+
         function uploadAttachments(messageId, files) {
             var failed = [];
             var chain = Promise.resolve();
@@ -1559,7 +1862,10 @@
                 (m.ToNames ? "<span class='tmTo'>to " + escapeHtml(m.ToNames) + "</span>" : "") + "</div>" +
                 "<time class='tmTime' datetime='" + iso + "' title='" + escapeHtml(mbxFullTime(when)) + "'>" +
                 escapeHtml(mbxShortTime(when)) + "</time></div>" +
-                "<div class='tmBody'>" + (escapeHtml(m.Body || "").replace(/\n/g, "<br/>") || "<span class='hint'>(no text)</span>") + "</div>";
+                "<div class='tmBody'>" + (escapeHtml(m.Body || "").replace(/\n/g, "<br/>") || "<span class='hint'>(no text)</span>") + "</div>" +
+                // sql/056 (2026-12-01): the message the sender put in the notification email itself
+                (m.EmailNote ? "<div class='tmEmailNote'><div class='tmEmailNoteHead'>" + 
+                    "Message included in the email</div>" + escapeHtml(m.EmailNote).replace(/\n/g, "<br/>") + "</div>" : "");
             if (atts.length) {
                 var files = atts.map(function (a) {
                     return "<button type='button' class='attFile' title='Download " + escapeHtml(a.FileName) + "' onclick='downloadAttachment(" + a.AttachmentID + ", " +
@@ -1643,8 +1949,10 @@
                 "<div class='hint' id='composeToSummary' style='margin:4px 0 10px'></div>" +
                 "<label class='hint'>Subject</label><input id='composeSubject' style='width:100%;padding:6px;margin:4px 0 10px;box-sizing:border-box' />" +
                 "<label class='hint'>Message</label><textarea id='composeBody' rows='8' style='width:100%;padding:6px;margin:4px 0;box-sizing:border-box'></textarea>" +
-                "<div style='margin:4px 0 10px'><label class='attachPick'>&#128206; Attach files<input type='file' multiple style='display:none' onchange='addPickedFiles(this, \"compose\")' /></label>" +
-                "<span class='attachChips' id='composeFiles'></span></div>" +
+                // 2026-12-01 (John): the same Attach files control as the reply box
+                "<div style='margin:4px 0 10px'>" + attachControlHtml("compose") +
+                "<span class='attachChips' id='composeFiles' style='display:block;margin-top:4px'></span></div>" +
+                emailNoteHtml("composeEmailNote") +
                 "<div class='err' id='composeError'></div>" +
                 "<button class='primary' id='composeSendBtn' style='width:auto' onclick='sendCompose()'>Send</button> " +
                 "<button class='secondary' style='width:auto' onclick='closeCompose()'>Cancel</button></div>";
@@ -1702,7 +2010,7 @@
             api("/inbox/compose", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ToUIDs: to, Subject: subject, Body: document.getElementById("composeBody").value })
+                body: JSON.stringify({ ToUIDs: to, Subject: subject, Body: document.getElementById("composeBody").value, EmailNote: emailNoteValue("composeEmailNote") })
             })
                 .then(function (r) { if (r.status === 401) { logout(); throw new Error("unauthorized"); } return r.json(); })
                 .then(function (res) {
@@ -1961,6 +2269,9 @@
                     "A colleague shared this task with you &middot; <b>" + (assigneeShare === "manage" ? "Manage" : "Read only") + "</b>" +
                     (assigneeShare === "manage" ? " (you can work on it)" : " (you can follow it)") + "</div>";
             }
+            // 2026-12-01 (John, sql/055): a colleague a task was shared with sees who else it's shared with.
+            var showSharedWith = !!(msg.SharedAccess || assigneeShare);
+            if (showSharedWith) html += "<div id='sharedWithBox' class='hint' style='margin:-4px 0 8px 10px'></div>";
             // The conversation (sql/030): starts as just this message, then loadThread() fills in
             // the rest of the thread around it.
             html += "<div id='threadArea'>" + threadCardHtml({
@@ -1979,9 +2290,9 @@
                     "<div class='cmpLabel'><label for='replyBody'>Reply to " + escapeHtml((isRecipient ? msg.FromName : msg.ToNames) || (isRecipient ? "sender" : "recipients")) + "</label></div>" +
                     "<textarea id='replyBody' placeholder='Write a reply…' rows='2' oninput='updateReplyButton(); growReplyBody()' onkeydown='if ((event.ctrlKey || event.metaKey) && event.key === \"Enter\") { event.preventDefault(); sendReply(); }'></textarea>" +
                     "<span class='attachChips' id='replyFiles'></span>" +
+                    emailNoteHtml("replyEmailNote") +
                     "<div class='cmpActions'>" +
-                    "<button type='button' class='attachBtn' aria-label='Attach files' title='Attach files (up to 10, 25 MB each)' onclick='document.getElementById(\"replyFileInput\").click()'>" + MBX_ICONS.attach + "Attach files</button>" +
-                    "<input type='file' id='replyFileInput' multiple hidden onchange='addPickedFiles(this, \"reply\")' />" +
+                    attachControlHtml("reply") +
                     "<div class='cmpStatus' id='replyError' role='status' aria-live='polite'></div>" +
                     "<button type='button' class='sendBtn' id='replySendBtn' onclick='sendReply()' disabled title='Send (Ctrl+Enter)'>Send</button>" +
                     "</div></div></div>";
@@ -1989,6 +2300,7 @@
             pane.innerHTML = html;
             pickedFiles.reply = [];
             loadThread(msg.MessageID);
+            if (showSharedWith) loadSharedWith(items);
 
             var itemsArea = document.getElementById("itemsArea");
             items.forEach(function (item) {
@@ -3097,7 +3409,8 @@
             setReplyStatus("");
             var body = {
                 Subject: document.getElementById("replySubject").value,
-                Body: document.getElementById("replyBody").value
+                Body: document.getElementById("replyBody").value,
+                EmailNote: emailNoteValue("replyEmailNote")
             };
             api("/inbox/" + currentMessageId + "/reply", {
                 method: "POST",
@@ -3114,6 +3427,7 @@
                     var newId = rows.length ? rows[0].MessageID : null;
                     var files = pickedFiles.reply || [];
                     document.getElementById("replyBody").value = "";
+                    clearEmailNote("replyEmailNote");
                     growReplyBody();
                     unlock();   // box is empty now, so the button stays disabled until something is typed
                     // 2026-11-18: show the reply in the conversation right away (it used to appear only
