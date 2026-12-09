@@ -2408,7 +2408,8 @@ function ViewDispGO(js, jsVals, JoinedID, JoinedTitle, jsMgtData, jsMultiAnswers
         "|||label|id=IARecordApproveDecline|class=padLeft10" +
         "|||label|id=IARecordOpenClosed|class=sm padLeft10" +
         "|||label|id=dispButtons|class=padRight10|style=float:right; white-space:nowrap",
-        ((SystemLinkFID) ? "div|id=dispSystemLink|Filename:|||label|class=alink padLeft10|onclick=reportLoadFiles(" + SystemLinkFID + ",'" + SystemLinkFilename + "','" + SystemLinkType + "')|Filename:" + SystemLinkFilename : "")
+        //code:20261204 CMSMailbox: open the linked CMS file through this app's gated SystemLinkFile route (FileViewer.js mbxViewSystemLinkFile); CMS's /Download doesn't exist here, so reportLoadFiles opened a blank popup
+        ((SystemLinkFID) ? "div|id=dispSystemLink|Filename:|||label|class=alink padLeft10|title=Open this file|onclick=mbxViewSystemLinkFile()|" + SystemLinkFilename : "")
 
     ]);
     //code:20261118 CMS ar_001 port: an Action Request on a whole dynamic report or another form record
@@ -3286,6 +3287,65 @@ function disEnableSaveButtons(gonow) {
         btns[i].title = (!offOn) ? "" : "Record cannot be released until required fields have been filled in";
         btns[i].disabled = offOn;
     }
+    iaReqRefresh();
+}
+
+//code:20261204 John: when required fields are empty, a button beside Save jumps to each one in turn
+//(cycles back to the first). Counts the same RequiredInput fields disEnableSaveButtons checks.
+function iaReqIsEmpty(el) {
+    return isCheckbox(el) ? !el.checked : (el.value || "").trim() == "";
+}
+function iaReqEmptyList() {
+    var elems = document.getElementsByClassName("RequiredInput"), rtn = [];
+    for (var i = 0; i < elems.length; i++) if (!elems[i].disabled && iaReqIsEmpty(elems[i])) rtn.push(elems[i]);
+    return rtn;
+}
+function iaReqRefresh() {
+    var host = document.getElementById("dispButtons");
+    if (!host) return;
+    var btn = document.getElementById("iaReqNextBtn");
+    var n = iaReqEmptyList().length;
+    if (n == 0) { if (btn) btn.style.display = "none"; return; }
+    if (!btn) {
+        btn = document.createElement("button");
+        btn.id = "iaReqNextBtn";
+        btn.type = "button";
+        btn.className = "longblueButton";
+        btn.style.cssText = "background:#fff;color:#a15c00;border:1px solid #e0a63c;margin-right:10px;width:auto;padding:0 12px;white-space:nowrap";
+        btn.title = "Go to the next required field that is still empty";
+        btn.onclick = iaReqGoNext;
+        host.insertBefore(btn, host.firstChild);
+    }
+    btn.style.display = "";
+    btn.textContent = "Next required field (" + n + " empty) ▸";
+    if (!window.iaReqLiveHooked) {
+        window.iaReqLiveHooked = true;
+        document.addEventListener("input", function (e) {
+            if (e.target && e.target.classList && e.target.classList.contains("RequiredInput")) iaReqRefresh();
+        }, true);
+    }
+}
+function iaReqGoNext() {
+    var list = iaReqEmptyList();
+    iaReqRefresh();
+    if (list.length == 0) return;
+    var cur = document.activeElement, next = list[0];
+    if (cur && cur.classList && cur.classList.contains("RequiredInput")) {
+        for (var i = 0; i < list.length; i++) {
+            if (cur.compareDocumentPosition(list[i]) & Node.DOCUMENT_POSITION_FOLLOWING) { next = list[i]; break; }
+        }
+    } else if (window.iaReqLast && list.indexOf(window.iaReqLast) > -1) {
+        var ix = list.indexOf(window.iaReqLast);
+        next = list[(ix + 1) % list.length];
+    }
+    window.iaReqLast = next;
+    var target = next.offsetParent ? next : (next.closest("tr") || next.parentElement || next);
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    try { next.focus({ preventScroll: true }); } catch (e) { next.focus(); }
+    if (next.iaReqOutline === undefined) next.iaReqOutline = next.style.outline;
+    clearTimeout(next.iaReqTimer);
+    next.style.outline = "2px solid #e0a63c";
+    next.iaReqTimer = setTimeout(function () { next.style.outline = next.iaReqOutline; next.iaReqOutline = undefined; }, 1500);
 }
 
 function buildIASectionLine(jo, join) {
@@ -5402,7 +5462,8 @@ function RecordHistory(main, mainid) {
 //An Action Request on a whole dynamic report or another form record has no SystemLinkFID;
 //NEO_IAGetSystemLinkTarget (pinned to this item's record in IaViewerController) says what it points at.
 //A Dynamic Report opens in the mailbox's own report viewer (index.html, DRViewController via sql/045):
-//this frame asks the mailbox page to open it. A linked form record is shown as text only.
+//this frame asks the mailbox page to open it. A linked form record opens read-only as its PDF
+//(FileViewer.js mbxViewLinkedRecord -> LinkedRecordPDF, 2026-12-07).
 function mbxShowActionRequestTarget(mainid) {
     if (!mainid || mainid <= 0) return;
     getData(null, newFormData("_IAGetSystemLinkTarget", { mainid: mainid }), function (vr) {
@@ -5414,15 +5475,41 @@ function mbxShowActionRequestTarget(mainid) {
         var isReport = (dt.ElemType == "Dynamic Report");
         var row = document.createElement("div");
         row.id = "dispSystemLink";
+        //code:20261207 an Action Request form whose record isn't linked to anything (IaViewerController)
+        if (dt.NotLinked) {
+            row.appendChild(document.createTextNode("Action Request:"));
+            var nl = document.createElement("label");
+            nl.className = "padLeft10";
+            nl.style.color = "#5a6780";
+            nl.textContent = "Not linked to any CMS item.";
+            row.appendChild(nl);
+            panel.appendChild(row);
+            return;
+        }
+        //code:20261207 the record points at something this user can't open in CMS: say what kind, read-only (IaViewerController)
+        if (dt.NoAccess) {
+            var kind = isReport ? "Dynamic Report" : (dt.ElemType == "Form Record") ? "Form Application" : "File";
+            row.appendChild(document.createTextNode(kind + ":"));
+            var na = document.createElement("label");
+            na.className = "padLeft10";
+            na.style.color = "#5a6780";
+            na.textContent = "You don't have access to this " + kind.toLowerCase() + " in CMS.";
+            row.appendChild(na);
+            panel.appendChild(row);
+            return;
+        }
         row.appendChild(document.createTextNode((isReport ? "Dynamic Report" : "Form Application") + ":"));
         var a = document.createElement("label");
-        a.className = isReport ? "alink padLeft10" : "padLeft10";
+        a.className = "alink padLeft10";
         a.textContent = dt.ElemName || "";
         if (isReport) {
             a.title = "Open this report";
             a.onclick = function () {
                 window.parent.postMessage({ mbxOpenReport: true, title: "Dynamic Report: " + (dt.ElemName || "") }, window.location.origin);
             };
+        } else {
+            a.title = "Open this record (read-only)";
+            a.onclick = function () { mbxViewLinkedRecord(dt.ElemName || dt.TargetFormName || ""); };
         }
         row.appendChild(a);
         panel.appendChild(row);

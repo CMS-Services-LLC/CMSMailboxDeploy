@@ -877,6 +877,96 @@ function closeDisputeFileViewer(fid) {
     xx.parentElement.removeChild(xx);
 }
 
+//code:20261204 CMSMailbox: Action Request "Filename:" link (InteractiveForm.js dispSystemLink).
+//CMS opens it with reportLoadFiles()/ViewFile(), which loads CMS's /Download route; this app has
+//none, so the popup opened blank. SystemLinkFile (IaViewerController) finds the file from this
+//message item's own record and proxies CMS's /Download (or /DownloadExamFile for an exam
+//document) for this user. No fid is sent from here.
+function mbxViewSystemLinkFile() {
+    var lbl = document.querySelector("#dispSystemLink label");
+    mbxOpenLinkViewer("SystemLinkFile", lbl ? lbl.textContent : "File", "Loading the file ...");
+}
+
+//code:20261207 CMSMailbox: Action Request on another form record (InteractiveForm.js
+//mbxShowActionRequestTarget). Read-only: LinkedRecordPDF (IaViewerController) finds the target
+//from this message item's own record, checks it, and proxies CMS's PDF of it. No MainID is sent.
+function mbxViewLinkedRecord(name) {
+    mbxOpenLinkViewer("LinkedRecordPDF", name || "Form Application", "Loading the record ...");
+}
+
+//One viewer popup for every Action Request target opened from a mailbox record
+//(route = a gated IaViewerController route that takes messageItemId + dl + token).
+function mbxOpenLinkViewer(route, filename, loadingText) {
+    var itemId = (typeof MBX_CurrentMessageItemId !== "undefined") ? MBX_CurrentMessageItemId : null;
+    if (!itemId) return;
+
+    getData(null, newFormData("_GetUserToken", {}), function (vr) {
+        var tmpToken = "";
+        try { tmpToken = jparse(vr)[0].Token; } catch (e) { tmpToken = ""; }
+        var src = function (dl) {
+            return route + "?messageItemId=" + encodeURIComponent(itemId) + "&dl=" + dl + "&token=" + encodeURIComponent(tmpToken);
+        };
+
+        var old = document.getElementById("fileSysLinkViewer");
+        if (old) old.parentElement.removeChild(old);
+
+        var doc = document.createElement("div");
+        doc.id = "fileSysLinkViewer";
+        doc.className = "fileViewer";
+        //clamped to the frame; site.css puts .fileViewer at left:100px, which ran off the right edge when narrow
+        var vw = Math.min(900, window.innerWidth - 20), vh = Math.min(600, window.innerHeight - 20);
+        doc.style.cssText = "background-color:white;height:" + vh + "px;width:" + vw + "px;overflow:hidden;display:flex;flex-direction:column;" +
+            "left:" + Math.max(10, Math.min(100, window.innerWidth - vw - 10)) + "px;top:" + Math.max(10, Math.min(50, window.innerHeight - vh - 10)) + "px;";
+        extra(doc, true, true);
+
+        var hdr = document.createElement("div");
+        hdr.id = "fileSysLinkViewer_hdr";
+        hdr.className = "PopUpHdr";
+        hdr.style.cssText = "cursor:move;font-weight:bold;font-size:13px;background-color:#1f2943;color:white;min-height:50px;display:flex;align-items:center;gap:8px;padding:0 10px;box-sizing:border-box;";
+        var title = document.createElement("span");
+        title.textContent = filename;
+        title.title = filename;
+        title.style.cssText = "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+        hdr.appendChild(title);
+
+        var btnDl = document.createElement("label");
+        btnDl.className = "blueButton";
+        btnDl.textContent = "Download";
+        btnDl.onclick = function (ev) {
+            ev.stopPropagation();
+            getData(null, newFormData("_GetUserToken", {}), function (v2) {
+                try { tmpToken = jparse(v2)[0].Token; } catch (e) { }
+                window.open(src(1));
+            });
+        };
+        hdr.appendChild(btnDl);
+
+        var btnClose = document.createElement("label");
+        btnClose.className = "blueButton";
+        btnClose.textContent = "Close";
+        btnClose.onclick = function (ev) { ev.stopPropagation(); doc.parentElement.removeChild(doc); };
+        hdr.appendChild(btnClose);
+        doc.appendChild(hdr);
+
+        var inner = document.createElement("div");
+        inner.style.cssText = "flex:1;min-height:0;position:relative;";
+        var loading = document.createElement("div");
+        loading.className = "sm";
+        loading.style.cssText = "position:absolute;top:12px;left:12px;color:#5a6780;";
+        loading.textContent = loadingText || "Loading ...";
+        inner.appendChild(loading);
+        var frame = document.createElement("iframe");
+        frame.title = filename;
+        frame.style.cssText = "border:0;width:100%;height:100%;background-color:white;";
+        frame.onload = function () { loading.style.display = "none"; };
+        frame.src = src(0);
+        inner.appendChild(frame);
+        doc.appendChild(inner);
+
+        try { dragElement(doc); } catch (e) { }
+    });
+}
+
 function closeFileIAViewer(fid) {
     var xx = document.getElementById("fileIAViewer_" + fid);
     xx.parentElement.removeChild(xx);
